@@ -1,3 +1,7 @@
+// Starts a PayFast payment.
+// 1. Looks up the product and its price on the server (the browser's price is never trusted).
+// 2. Saves the order as "pending".
+// 3. Returns a signed PayFast request for the browser to submit.
 const crypto = require('crypto');
 const { connectLambda, getStore } = require('@netlify/blobs');
 
@@ -14,6 +18,7 @@ function corsHeaders(origin) {
   };
 }
 
+// PayFast expects PHP-style urlencode: "+" for spaces, uppercase hex, and !'()* encoded.
 function pfEncode(value) {
   return encodeURIComponent(String(value).trim())
     .replace(/%20/g, '+')
@@ -50,16 +55,19 @@ exports.handler = async (event) => {
   const email = clean(data.email, 100);
   const phone = clean(data.phone, 30);
   const address = clean(data.address, 300);
+  const quantity = Math.floor(Number(data.quantity) || 1);
 
   if (!productId) return reply(400, { error: 'No product selected.' });
+  if (quantity < 1 || quantity > 10) return reply(400, { error: 'Quantity must be between 1 and 10.' });
   if (!first || !last) return reply(400, { error: 'Please enter your first and last name.' });
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return reply(400, { error: 'Please enter a valid email address.' });
   if (phone.replace(/\D/g, '').length < 9) return reply(400, { error: 'Please enter a valid phone number.' });
   if (address.length < 10) return reply(400, { error: 'Please enter your full delivery address.' });
 
+  // Look up the real product and price.
   let product;
   try {
-    const res = await fetch(`${SHEET}/search?id=${encodeURIComponent(productId)}`);
+    const res = await fetch(SHEET);
     const rows = await res.json();
     product = Array.isArray(rows) ? rows.find(r => String(r.id).trim() === productId) : null;
   } catch (e) {
@@ -70,19 +78,24 @@ exports.handler = async (event) => {
 
   const price = Number(String(product.price).replace(/[^0-9.]/g, ''));
   if (!isFinite(price) || price < 5) return reply(500, { error: 'This product has no valid price.' });
-  if (product.stock !== undefined && String(product.stock).trim() !== '' && Number(product.stock) <= 0) {
-    return reply(409, { error: 'Sorry, this item is out of stock.' });
+  if (product.stock !== undefined && String(product.stock).trim() !== '') {
+    const stock = Number(product.stock);
+    if (stock <= 0) return reply(409, { error: 'Sorry, this item is out of stock.' });
+    if (quantity > stock) return reply(409, { error: `Sorry, only ${stock} in stock.` });
   }
 
   const orderId = 'GG-' + crypto.randomBytes(6).toString('hex');
-  const amount = price.toFixed(2);
+  const amount = (price * quantity).toFixed(2);
 
+  // Save the order as pending before sending the buyer to PayFast.
   const orders = getStore('orders');
   await orders.setJSON(orderId, {
     orderId,
     status: 'pending',
     productId,
     productName: product.name,
+    quantity,
+    unitPrice: price.toFixed(2),
     amount,
     customer: { first, last, email, phone, address },
     createdAt: new Date().toISOString()
@@ -91,6 +104,7 @@ exports.handler = async (event) => {
   const sandbox = process.env.PAYFAST_SANDBOX === 'true';
   const baseUrl = process.env.URL || 'https://payfastcon.netlify.app';
 
+  // Order matters: PayFast signs the fields in exactly this order.
   const raw = {
     merchant_id: merchantId,
     merchant_key: merchantKey,
@@ -102,7 +116,7 @@ exports.handler = async (event) => {
     email_address: email,
     m_payment_id: orderId,
     amount,
-    item_name: clean(product.name, 100) || 'Groove Galleria order',
+    item_name: (clean(product.name, 90) || 'Groove Galleria order') + (quantity > 1 ? ` x${quantity}` : ''),
     custom_str1: productId
   };
   const fields = {};
@@ -114,3 +128,4 @@ exports.handler = async (event) => {
     fields
   });
 };
+                                              
