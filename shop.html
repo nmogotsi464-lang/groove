@@ -40,6 +40,7 @@
     <button class="filter-btn" data-filter="men's">Men's</button>
     <button class="filter-btn" data-filter="women's">Women's</button>
     <button class="filter-btn" data-filter="unisex">Unisex</button>
+    <button class="filter-btn" data-filter="watch">Watches</button>
   </div>
   <div class="products-grid" id="products">
     <div class="loading-state">Loading catalog…</div>
@@ -57,6 +58,7 @@
   <p>&copy; 2026 Groove Galleria. All rights reserved.</p>
 </footer>
 
+<script src="cart.js"></script>
 <script>
 // Mobile nav toggle
 const toggle = document.querySelector('.nav-toggle');
@@ -79,7 +81,9 @@ function renderProducts(list) {
     grid.innerHTML = '<div class="empty-state">No pieces in this category yet — check back soon.</div>';
     return;
   }
-  grid.innerHTML = list.map(product => `
+  grid.innerHTML = list.map(product => {
+    const soldOut = String(product.stock).trim() !== '' && Number(product.stock) <= 0;
+    return `
     <div class="product">
       <img src="${product.image || ''}" alt="${product.name}" loading="lazy">
       <div class="product-info">
@@ -87,23 +91,30 @@ function renderProducts(list) {
         <h3>${product.name}</h3>
         <p class="product-price">R${product.price}</p>
         <p class="stock">${product.stock} in stock</p>
-        <a href="checkout.html?id=${encodeURIComponent(product.id)}" class="order-btn">
-          Buy Now
-        </a>
+        <button type="button" class="order-btn" data-add="${product.id}" ${soldOut ? 'disabled' : ''}>
+          ${soldOut ? 'Sold out' : 'Add to cart'}
+        </button>
       </div>
-    </div>
-  `).join('');
+    </div>`;
+  }).join('');
 }
 
 fetch("https://sheetdb.io/api/v1/5rx85jjefrjui")
   .then(res => res.json())
   .then(products => {
     allProducts = products;
+    try { sessionStorage.setItem('gg_catalog', JSON.stringify(products)); } catch (e) {}
     renderProducts(allProducts);
   })
   .catch(() => {
     grid.innerHTML = '<div class="empty-state">Couldn\'t load the catalog right now — try refreshing.</div>';
   });
+
+// Add to cart
+grid.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-add]');
+  if (btn && !btn.disabled && window.GGCart) GGCart.add(btn.dataset.add);
+});
 
 document.getElementById('filters').addEventListener('click', (e) => {
   const btn = e.target.closest('.filter-btn');
@@ -115,8 +126,14 @@ document.getElementById('filters').addEventListener('click', (e) => {
   const filter = btn.dataset.filter;
   if (filter === 'all') {
     renderProducts(allProducts);
+  } else if (filter === 'watch') {
+    renderProducts(allProducts.filter(p => (p.category || '').toLowerCase().includes('watch')));
   } else {
-    renderProducts(allProducts.filter(p => (p.gender || p.category || '').toLowerCase().includes(filter)));
+    renderProducts(allProducts.filter(p => {
+      const t = (p.gender || p.category || '').toLowerCase();
+      // "women's" contains "men's", so exclude it when filtering for men
+      return t.includes(filter) && !(filter === "men's" && t.includes('women'));
+    }));
   }
 });
 </script>
